@@ -20,6 +20,63 @@ public class EnrollmentRepository {
     }
 
     /**
+     * Đăng ký môn học có kiểm soát sức chứa trong một transaction.
+     * Trả về true nếu giữ chỗ và insert thành công, false nếu lớp đã đầy hoặc lỗi trùng.
+     */
+    public boolean enrollWithCapacity(String studentId, String courseId) {
+        boolean previousAutoCommit;
+        try {
+            previousAutoCommit = connection.getAutoCommit();
+        } catch (SQLException e) {
+            System.err.println("Lỗi khi đọc autoCommit: " + e.getMessage());
+            return false;
+        }
+
+        try {
+            connection.setAutoCommit(false);
+
+            // Bước 1: giữ chỗ nếu còn sức chứa
+            String holdSeatSql = "UPDATE course SET enrolled_students = enrolled_students + 1 " +
+                                 "WHERE course_id = ? AND enrolled_students < max_students";
+            try (PreparedStatement holdStmt = connection.prepareStatement(holdSeatSql)) {
+                holdStmt.setString(1, courseId);
+                int affected = holdStmt.executeUpdate();
+                if (affected == 0) {
+                    connection.rollback();
+                    return false; // lớp đầy
+                }
+            }
+
+            // Bước 2: insert enrollment
+            String insertSql = "INSERT INTO enrollment (student_id, course_id, enrollment_date, status) VALUES (?, ?, ?, 'enrolled')";
+            try (PreparedStatement ins = connection.prepareStatement(insertSql)) {
+                ins.setString(1, studentId);
+                ins.setString(2, courseId);
+                ins.setTimestamp(3, Timestamp.valueOf(LocalDateTime.now()));
+                ins.executeUpdate();
+            } catch (SQLException insertEx) {
+                // nếu lỗi (ví dụ đã đăng ký), trả lại chỗ rồi rollback
+                try (PreparedStatement restore = connection.prepareStatement(
+                        "UPDATE course SET enrolled_students = enrolled_students - 1 WHERE course_id = ?")) {
+                    restore.setString(1, courseId);
+                    restore.executeUpdate();
+                } catch (SQLException ignored) {}
+                connection.rollback();
+                return false;
+            }
+
+            connection.commit();
+            return true;
+        } catch (SQLException e) {
+            try { connection.rollback(); } catch (SQLException ignored) {}
+            System.err.println("Lỗi enrollWithCapacity: " + e.getMessage());
+            return false;
+        } finally {
+            try { connection.setAutoCommit(previousAutoCommit); } catch (SQLException ignored) {}
+        }
+    }
+
+    /**
      * Đăng ký môn học cho sinh viên
      */
     public boolean enrollStudent(String studentId, String courseId) {
